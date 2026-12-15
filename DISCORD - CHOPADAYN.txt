@@ -1,0 +1,929 @@
+local genv = getgenv and getgenv() or _G
+if type(genv.__SakuraStandObsidianCleanup) == "function" then
+	pcall(genv.__SakuraStandObsidianCleanup)
+end
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Workspace = game:GetService("Workspace")
+local RunService = game:GetService("RunService")
+local VirtualUser = game:GetService("VirtualUser")
+
+local LocalPlayer = Players.LocalPlayer or Players.PlayerAdded:Wait()
+
+local repo = "https://raw.githubusercontent.com/deividcomsono/Obsidian/main/"
+local Library = loadstring(game:HttpGet(repo .. "Library.lua"))()
+local ThemeManager = loadstring(game:HttpGet(repo .. "addons/ThemeManager.lua"))()
+local SaveManager = loadstring(game:HttpGet(repo .. "addons/SaveManager.lua"))()
+
+local Data = LocalPlayer:WaitForChild("Data", 15)
+if not Data then
+	return
+end
+
+local ExpValue = Data:WaitForChild("Exp", 10)
+local MasteryValue = Data:WaitForChild("Mastery", 10)
+local BreakthroughValue = Data:WaitForChild("Breakthrough", 10)
+local CashValue = Data:WaitForChild("Cash", 10)
+local BPValue = Data:WaitForChild("BP", 10)
+local TokenValue = Data:WaitForChild("Token", 10)
+
+local Shared = ReplicatedStorage:WaitForChild("Shared", 15)
+local Network = Shared and Shared:WaitForChild("Network", 15)
+local GlobalUsedRemotes = Network and Network:WaitForChild("GlobalUsedRemotes", 15)
+local BuyItemRemote = Network and Network:WaitForChild("BuyItemRemote", 15)
+
+local UpgradeMasRemote = GlobalUsedRemotes and GlobalUsedRemotes:WaitForChild("UpgradeMas", 10)
+local BreakthroughRemote = GlobalUsedRemotes and GlobalUsedRemotes:WaitForChild("Breakthrough", 10)
+local SellItemRemote = GlobalUsedRemotes and GlobalUsedRemotes:WaitForChild("SellItem", 10)
+local TokenExchangeRemote = GlobalUsedRemotes and GlobalUsedRemotes:WaitForChild("TokenExchange", 10)
+local BuyRokakakaRemote = BuyItemRemote and BuyItemRemote:WaitForChild("Rokakaka", 10)
+
+if not (ExpValue and MasteryValue and BreakthroughValue and CashValue and UpgradeMasRemote and BreakthroughRemote and SellItemRemote and BuyRokakakaRemote) then
+	return
+end
+
+local MAX_LEVEL_EXP = 0
+do
+	local req = 100
+	for _ = 1, 50 do
+		MAX_LEVEL_EXP += req
+		req += 21
+	end
+end
+
+local ROKAKAKA_PRICE = 75
+local MAX_LEVEL = 50
+
+local state = {
+	alive = true,
+	selling = false,
+	buying = false,
+	exchanging = false,
+	pickingBoxes = false,
+	manualBoxSweep = false,
+	totalBought = 0,
+	totalSold = 0,
+	totalBoxesPicked = 0,
+	lastMasteryFire = 0,
+	lastBreakthroughFire = 0,
+	boxOriginCFrame = nil,
+	boxBlacklist = {},
+	connections = {},
+}
+
+local function addConnection(conn)
+	if conn then
+		table.insert(state.connections, conn)
+	end
+	return conn
+end
+
+local function cleanup()
+	state.alive = false
+	for _, conn in ipairs(state.connections) do
+		pcall(function()
+			conn:Disconnect()
+		end)
+	end
+	table.clear(state.connections)
+	if genv.__SakuraStandObsidianLibrary == Library then
+		genv.__SakuraStandObsidianLibrary = nil
+	end
+	if genv.__SakuraStandObsidianCleanup == cleanup then
+		genv.__SakuraStandObsidianCleanup = nil
+	end
+end
+
+genv.__SakuraStandObsidianCleanup = function()
+	cleanup()
+	pcall(function()
+		Library:Unload()
+	end)
+end
+genv.__SakuraStandObsidianLibrary = Library
+
+local function isFiniteNumber(n)
+	return type(n) == "number" and n == n and n > -math.huge and n < math.huge
+end
+
+local function isFiniteVector(v)
+	return typeof(v) == "Vector3" and isFiniteNumber(v.X) and isFiniteNumber(v.Y) and isFiniteNumber(v.Z)
+end
+
+local function getLevelInfo()
+	local exp = ExpValue.Value
+	local lvl = 0
+	local rem = exp
+	local req = 100
+	while exp >= req do
+		lvl += 1
+		rem = exp - req
+		req += lvl * 21 + 100
+	end
+	return lvl, lvl * 21 + 100, rem, exp >= MAX_LEVEL_EXP or lvl >= MAX_LEVEL
+end
+
+local function getHumanoidAndRoot()
+	local char = LocalPlayer.Character
+	if not char or not char.Parent then
+		return nil, nil
+	end
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	local hrp = char:FindFirstChild("HumanoidRootPart") or char.PrimaryPart
+	if not hum or hum.Health <= 0 or not hrp or not hrp:IsA("BasePart") then
+		return nil, nil
+	end
+	return hum, hrp
+end
+
+local function countRokakakas()
+	local count = 0
+	local bp = LocalPlayer:FindFirstChild("Backpack")
+	if bp then
+		for _, child in ipairs(bp:GetChildren()) do
+			if child.Name == "Rokakaka" then
+				count += 1
+			end
+		end
+	end
+	local char = LocalPlayer.Character
+	if char then
+		for _, child in ipairs(char:GetChildren()) do
+			if child:IsA("Tool") and child.Name == "Rokakaka" then
+				count += 1
+			end
+		end
+	end
+	return count
+end
+
+Library.ForceCheckbox = false
+Library.ShowToggleFrameInKeybinds = true
+
+local Window = Library:CreateWindow({
+	Title = "Sakura Stand",
+	Footer = "Obsidian",
+	Center = true,
+	AutoShow = true,
+	Resizable = true,
+	ShowCustomCursor = false,
+	NotifySide = "Right",
+	ToggleKeybind = Enum.KeyCode.RightControl,
+	MobileButtonsSide = "Right",
+})
+
+local Tabs = {
+	Main = Window:AddTab("Main", "zap"),
+	ShopBoxes = Window:AddTab("Shop & Boxes", "shopping-bag"),
+	Settings = Window:AddTab("Settings", "settings"),
+}
+
+local ProgressionBox = Tabs.Main:AddLeftGroupbox("Automation", "repeat")
+local StatusBox = Tabs.Main:AddRightGroupbox("Stats", "activity")
+local ExchangeBox = Tabs.Main:AddRightGroupbox("Token Exchange", "coins")
+
+local ShopBox = Tabs.ShopBoxes:AddLeftGroupbox("Rokakaka Shop & Sell", "shopping-cart")
+local BoxesBox = Tabs.ShopBoxes:AddRightGroupbox("Box Auto Pickup", "package")
+
+local MenuBox = Tabs.Settings:AddLeftGroupbox("Menu", "sliders")
+
+local Toggles = Library.Toggles
+local Options = Library.Options
+
+ProgressionBox:AddToggle("AutoMastery", {
+	Text = "Auto Mastery (Lv 50)",
+	Default = false,
+})
+
+ProgressionBox:AddToggle("AutoBreakthrough", {
+	Text = "Auto Breakthrough",
+	Default = false,
+})
+
+ProgressionBox:AddDivider()
+
+ProgressionBox:AddToggle("AutoBuyMaxCash", {
+	Text = "Auto Buy Rokakaka",
+	Default = false,
+})
+
+ProgressionBox:AddToggle("AutoSellRokakaka", {
+	Text = "Auto Sell Rokakaka",
+	Default = false,
+})
+
+ProgressionBox:AddDivider()
+
+ProgressionBox:AddSlider("MaxMasteryTarget", {
+	Text = "Target Mastery",
+	Default = 15,
+	Min = 1,
+	Max = 15,
+	Rounding = 0,
+})
+
+local LevelLabel = StatusBox:AddLabel("Level: 1 / 50")
+local MasteryLabel = StatusBox:AddLabel("Mastery: 0 / 15 | BT: 0")
+local BPTokenLabel = StatusBox:AddLabel("BP: 0 | Tokens: 0")
+local CashLabel = StatusBox:AddLabel("Cash: $0 (Can buy: 0)")
+local RokakakaLabel = StatusBox:AddLabel("Rokakakas in Bag: 0")
+local SoldStatLabel = StatusBox:AddLabel("Bought: 0 | Sold: 0")
+local BoostLabel = StatusBox:AddLabel("50-Lv Batch: Boost (3x99)")
+local BoxStatLabel = StatusBox:AddLabel("Boxes Picked: 0")
+
+ExchangeBox:AddToggle("AutoBPToToken", {
+	Text = "Auto BP -> Tokens",
+	Default = false,
+})
+
+ExchangeBox:AddToggle("AutoTokenToCash", {
+	Text = "Auto Tokens -> Cash",
+	Default = false,
+})
+
+ShopBox:AddDropdown("BoostMode", {
+	Text = "50-Lv Boost Mode",
+	Values = {
+		"Auto (Roblox Premium)",
+		"With Boost (3 x 99)",
+		"No Boost (3 x 99 + 45)",
+	},
+	Default = 1,
+	Multi = false,
+})
+
+ShopBox:AddToggle("CheckCashBeforeBuy", {
+	Text = "Check Cash (50-Lv Batch)",
+	Default = true,
+})
+
+ShopBox:AddSlider("BuyBatchDelay", {
+	Text = "Buy Packet Delay",
+	Default = 0.03,
+	Min = 0,
+	Max = 0.5,
+	Rounding = 2,
+	Suffix = " s",
+})
+
+ShopBox:AddSlider("SellBurstSize", {
+	Text = "Remote Sell Burst Size",
+	Default = 30,
+	Min = 1,
+	Max = 100,
+	Rounding = 0,
+})
+
+ShopBox:AddSlider("SellBatchDelay", {
+	Text = "Remote Sell Burst Delay",
+	Default = 0.03,
+	Min = 0,
+	Max = 0.25,
+	Rounding = 2,
+	Suffix = " s",
+})
+
+local AutoBoxToggle = BoxesBox:AddToggle("AutoBoxPickup", {
+	Text = "Auto Boxes",
+	Default = false,
+})
+AutoBoxToggle:AddKeyPicker("AutoBoxKey", {
+	Default = "None",
+	SyncToggleState = true,
+	Mode = "Toggle",
+	Text = "Auto Boxes",
+})
+
+BoxesBox:AddDropdown("BoxPickupMode", {
+	Text = "Pickup Mode",
+	Values = { "Teleport to Box", "Nearby Only (No TP)" },
+	Default = 1,
+	Multi = false,
+})
+
+BoxesBox:AddToggle("BoxReturnOrigin", {
+	Text = "Return to Origin",
+	Default = true,
+})
+
+BoxesBox:AddToggle("BoxInstantPrompt", {
+	Text = "Instant Prompt",
+	Default = true,
+})
+
+BoxesBox:AddToggle("BoxIncludeChest", {
+	Text = "Include Chests",
+	Default = false,
+})
+
+BoxesBox:AddSlider("BoxDelay", {
+	Text = "Pickup Delay",
+	Default = 0.15,
+	Min = 0.05,
+	Max = 1.0,
+	Rounding = 2,
+	Suffix = " s",
+})
+
+MenuBox:AddToggle("AntiAFK", {
+	Text = "Anti-AFK",
+	Default = true,
+})
+
+MenuBox:AddLabel("Toggle Menu: Right Ctrl", true)
+
+local function hasBoostEnabled()
+	local mode = Options.BoostMode.Value
+	if mode == "With Boost (3 x 99)" then
+		return true
+	elseif mode == "No Boost (3 x 99 + 45)" then
+		return false
+	end
+	return LocalPlayer.MembershipType == Enum.MembershipType.Premium
+end
+
+local function getBuyPlan()
+	if hasBoostEnabled() then
+		return { 99, 99, 99 }, 297, 297 * ROKAKAKA_PRICE
+	else
+		return { 99, 99, 99, 45 }, 342, 342 * ROKAKAKA_PRICE
+	end
+end
+
+local function tryProgressionUpgrade()
+	if not state.alive then
+		return false
+	end
+
+	local lvl, _, _, isMax = getLevelInfo()
+	local mastery = MasteryValue.Value
+	local targetMastery = Options.MaxMasteryTarget.Value
+	local now = os.clock()
+
+	if Toggles.AutoBreakthrough.Value and mastery >= targetMastery and (lvl >= MAX_LEVEL or isMax) then
+		if now - state.lastBreakthroughFire >= 0.25 then
+			state.lastBreakthroughFire = now
+			BreakthroughRemote:FireServer()
+			return true
+		end
+	end
+
+	if Toggles.AutoMastery.Value and mastery < targetMastery and (lvl >= MAX_LEVEL or isMax) then
+		if now - state.lastMasteryFire >= 0.15 then
+			state.lastMasteryFire = now
+			UpgradeMasRemote:FireServer()
+			return true
+		end
+	end
+
+	return false
+end
+
+local function sellAllRokakakas()
+	if state.selling or not state.alive then
+		return 0
+	end
+	state.selling = true
+
+	local initialCount = countRokakakas()
+	if initialCount <= 0 then
+		state.selling = false
+		return 0
+	end
+
+	local hum = getHumanoidAndRoot()
+	if hum then
+		pcall(function()
+			hum:UnequipTools()
+		end)
+	end
+
+	pcall(function()
+		SellItemRemote:FireServer("Rokakaka")
+	end)
+	task.wait(0.05)
+
+	local lastCount = countRokakakas()
+	local lastProgressTime = os.clock()
+
+	while state.alive and lastCount > 0 do
+		local burst = math.min(lastCount, math.max(1, math.floor(Options.SellBurstSize.Value)))
+		for _ = 1, burst do
+			SellItemRemote:FireServer("Rokakaka")
+		end
+
+		local delay = Options.SellBatchDelay.Value
+		if delay > 0 then
+			task.wait(delay)
+		else
+			RunService.Heartbeat:Wait()
+		end
+
+		local currentCount = countRokakakas()
+		if currentCount < lastCount then
+			lastProgressTime = os.clock()
+			lastCount = currentCount
+		elseif os.clock() - lastProgressTime >= 2.0 then
+			break
+		end
+	end
+
+	local sold = math.max(0, initialCount - countRokakakas())
+	state.totalSold += sold
+	state.selling = false
+	return sold
+end
+
+local function buyExact50Batch()
+	if state.buying or not state.alive then
+		return false
+	end
+	state.buying = true
+
+	local plan, totalQty, totalCost = getBuyPlan()
+	if Toggles.CheckCashBeforeBuy.Value and CashValue.Value < totalCost then
+		state.buying = false
+		return false
+	end
+
+	local delay = Options.BuyBatchDelay.Value
+	for i, amount in ipairs(plan) do
+		if not state.alive then
+			state.buying = false
+			return false
+		end
+		BuyRokakakaRemote:FireServer(tostring(amount))
+		if i < #plan and delay > 0 then
+			task.wait(delay)
+		end
+	end
+
+	state.totalBought += totalQty
+	state.buying = false
+	return true
+end
+
+local function getItemPosition(inst)
+	if inst:IsA("BasePart") then
+		return inst.Position
+	elseif inst:IsA("Model") then
+		if inst.PrimaryPart then
+			return inst.PrimaryPart.Position
+		end
+		local ok, pivot = pcall(function()
+			return inst:GetPivot()
+		end)
+		if ok and pivot then
+			return pivot.Position
+		end
+		local part = inst:FindFirstChildWhichIsA("BasePart", true)
+		if part then
+			return part.Position
+		end
+	end
+	return nil
+end
+
+local function isValidBoxName(name)
+	if name == "Box" then
+		return true
+	end
+	if Toggles.BoxIncludeChest.Value and name == "Chest" then
+		return true
+	end
+	return false
+end
+
+local function collectBoxTargets(hrpPos)
+	local itemFolder = Workspace:FindFirstChild("Item")
+	if not itemFolder then
+		return {}
+	end
+
+	local now = os.clock()
+	local targets = {}
+	for _, child in ipairs(itemFolder:GetChildren()) do
+		if isValidBoxName(child.Name) then
+			local blUntil = state.boxBlacklist[child]
+			if not blUntil or now >= blUntil then
+				local prompt = child:FindFirstChildWhichIsA("ProximityPrompt", true)
+				local click = not prompt and child:FindFirstChildWhichIsA("ClickDetector", true) or nil
+				if (prompt and prompt.Enabled) or click then
+					local pos = getItemPosition(child)
+					if pos and isFiniteVector(pos) then
+						local dist = hrpPos and (hrpPos - pos).Magnitude or 0
+						table.insert(targets, {
+							instance = child,
+							prompt = prompt,
+							click = click,
+							pos = pos,
+							dist = dist,
+						})
+					end
+				end
+			end
+		elseif state.boxBlacklist[child] and now >= state.boxBlacklist[child] then
+			state.boxBlacklist[child] = nil
+		end
+	end
+
+	table.sort(targets, function(a, b)
+		return a.dist < b.dist
+	end)
+	return targets
+end
+
+local function triggerBoxTarget(target)
+	if target.prompt and target.prompt.Parent then
+		if Toggles.BoxInstantPrompt.Value then
+			target.prompt.HoldDuration = 0
+		end
+		if type(fireproximityprompt) == "function" then
+			fireproximityprompt(target.prompt)
+			return true
+		end
+	elseif target.click and target.click.Parent then
+		if type(fireclickdetector) == "function" then
+			fireclickdetector(target.click)
+			return true
+		end
+	end
+	return false
+end
+
+local function pickupOneSweep(allowTeleport)
+	if state.pickingBoxes or not state.alive then
+		return 0
+	end
+	state.pickingBoxes = true
+
+	local picked = 0
+	local _, hrp = getHumanoidAndRoot()
+	if not hrp then
+		state.pickingBoxes = false
+		return 0
+	end
+
+	if allowTeleport then
+		local targets = collectBoxTargets(hrp.Position)
+		if #targets > 0 then
+			if Toggles.BoxReturnOrigin.Value and not state.boxOriginCFrame then
+				state.boxOriginCFrame = hrp.CFrame
+			end
+
+			for _, target in ipairs(targets) do
+				if not state.alive or (not Toggles.AutoBoxPickup.Value and not state.manualBoxSweep) then
+					break
+				end
+				local _, curHrp = getHumanoidAndRoot()
+				if not curHrp then
+					break
+				end
+				if target.instance.Parent and ((target.prompt and target.prompt.Enabled) or target.click) then
+					curHrp.CFrame = CFrame.new(target.pos + Vector3.new(0, 3, 0))
+					task.wait(Options.BoxDelay.Value)
+
+					if target.instance.Parent then
+						triggerBoxTarget(target)
+						local deadline = os.clock() + 0.55
+						while os.clock() < deadline do
+							if not target.instance.Parent or (target.prompt and not target.prompt.Enabled) then
+								break
+							end
+							task.wait(0.05)
+						end
+						if not target.instance.Parent or (target.prompt and not target.prompt.Enabled) then
+							picked += 1
+							state.totalBoxesPicked += 1
+						else
+							triggerBoxTarget(target)
+							task.wait(0.15)
+							if not target.instance.Parent or (target.prompt and not target.prompt.Enabled) then
+								picked += 1
+								state.totalBoxesPicked += 1
+							else
+								state.boxBlacklist[target.instance] = os.clock() + 5.0
+							end
+						end
+					end
+				end
+			end
+
+			if Toggles.BoxReturnOrigin.Value and state.boxOriginCFrame then
+				local _, curHrp = getHumanoidAndRoot()
+				local remaining = collectBoxTargets(curHrp and curHrp.Position or hrp.Position)
+				if #remaining == 0 or not Toggles.AutoBoxPickup.Value then
+					if curHrp then
+						curHrp.CFrame = state.boxOriginCFrame
+					end
+					state.boxOriginCFrame = nil
+				end
+			end
+		elseif Toggles.BoxReturnOrigin.Value and state.boxOriginCFrame then
+			hrp.CFrame = state.boxOriginCFrame
+			state.boxOriginCFrame = nil
+		end
+	else
+		local targets = collectBoxTargets(hrp.Position)
+		for _, target in ipairs(targets) do
+			local maxDist = (target.prompt and target.prompt.MaxActivationDistance or 10) + 2
+			if target.dist <= maxDist then
+				triggerBoxTarget(target)
+				picked += 1
+				state.totalBoxesPicked += 1
+			end
+		end
+	end
+
+	state.pickingBoxes = false
+	return picked
+end
+
+local function runRemoteExchange(code, valueObj, minRequired, allMode)
+	if not TokenExchangeRemote or not valueObj then
+		return 0
+	end
+	if state.exchanging or not state.alive or valueObj.Value < minRequired then
+		return 0
+	end
+
+	state.exchanging = true
+	local count = 0
+	local lastProgress = os.clock()
+
+	repeat
+		local preVal = valueObj.Value
+		if preVal < minRequired then
+			break
+		end
+
+		local ok = pcall(function()
+			TokenExchangeRemote:FireServer(code)
+		end)
+		if not ok then
+			break
+		end
+
+		local deadline = os.clock() + 0.6
+		local changed = false
+		while state.alive and os.clock() < deadline do
+			if valueObj.Value < preVal then
+				changed = true
+				count += 1
+				lastProgress = os.clock()
+				break
+			end
+			task.wait(0.02)
+		end
+
+		if not changed and (os.clock() - lastProgress) >= 1.2 then
+			break
+		end
+		if allMode then
+			task.wait(0.03)
+		end
+	until not allMode or not state.alive or valueObj.Value < minRequired
+
+	state.exchanging = false
+	return count
+end
+
+ShopBox:AddButton({
+	Text = "Buy 50-Level Batch Now",
+	Func = function()
+		task.spawn(buyExact50Batch)
+	end,
+})
+
+ShopBox:AddButton({
+	Text = "Remote Sell All Rokakakas",
+	Func = function()
+		task.spawn(sellAllRokakakas)
+	end,
+})
+
+BoxesBox:AddButton({
+	Text = "Pickup All Boxes Once",
+	Func = function()
+		task.spawn(function()
+			state.manualBoxSweep = true
+			pickupOneSweep(Options.BoxPickupMode.Value == "Teleport to Box")
+			state.manualBoxSweep = false
+		end)
+	end,
+})
+
+ExchangeBox:AddButton({
+	Text = "BP -> Tokens (1x)",
+	Func = function()
+		task.spawn(runRemoteExchange, "B4T", BPValue, 1, false)
+	end,
+})
+
+ExchangeBox:AddButton({
+	Text = "All BP -> Tokens",
+	Func = function()
+		task.spawn(runRemoteExchange, "B4T", BPValue, 1, true)
+	end,
+})
+
+ExchangeBox:AddButton({
+	Text = "Tokens -> Cash (1x)",
+	Func = function()
+		task.spawn(runRemoteExchange, "T4C", TokenValue, 500, false)
+	end,
+})
+
+ExchangeBox:AddButton({
+	Text = "All Tokens -> Cash",
+	Func = function()
+		task.spawn(runRemoteExchange, "T4C", TokenValue, 500, true)
+	end,
+})
+
+MenuBox:AddButton({
+	Text = "Stop All",
+	Func = function()
+		for _, id in ipairs({ "AutoMastery", "AutoBreakthrough", "AutoBuyMaxCash", "AutoSellRokakaka", "AutoBPToToken", "AutoTokenToCash", "AutoBoxPickup" }) do
+			if Toggles[id] and Toggles[id].Value then
+				Toggles[id]:SetValue(false)
+			end
+		end
+		state.boxOriginCFrame = nil
+	end,
+})
+
+MenuBox:AddButton({
+	Text = "Unload",
+	Risky = true,
+	Func = function()
+		cleanup()
+		Library:Unload()
+	end,
+})
+
+Toggles.AutoBoxPickup:OnChanged(function(value)
+	if not value and state.boxOriginCFrame then
+		local _, hrp = getHumanoidAndRoot()
+		if hrp and Toggles.BoxReturnOrigin.Value then
+			hrp.CFrame = state.boxOriginCFrame
+		end
+		state.boxOriginCFrame = nil
+	end
+end)
+
+addConnection(ExpValue.Changed:Connect(function()
+	if Toggles.AutoMastery.Value or Toggles.AutoBreakthrough.Value then
+		tryProgressionUpgrade()
+	end
+end))
+
+addConnection(MasteryValue.Changed:Connect(function()
+	if Toggles.AutoMastery.Value or Toggles.AutoBreakthrough.Value then
+		tryProgressionUpgrade()
+	end
+end))
+
+addConnection(LocalPlayer.Idled:Connect(function()
+	if state.alive and Toggles.AntiAFK.Value then
+		pcall(function()
+			VirtualUser:CaptureController()
+			local cam = Workspace.CurrentCamera
+			VirtualUser:ClickButton2(Vector2.zero, cam and cam.CFrame or CFrame.new())
+		end)
+	end
+end))
+
+task.spawn(function()
+	while state.alive do
+		if Toggles.AutoMastery.Value or Toggles.AutoBreakthrough.Value then
+			pcall(tryProgressionUpgrade)
+		end
+		task.wait(0.05)
+	end
+end)
+
+task.spawn(function()
+	while state.alive do
+		if Toggles.AutoBuyMaxCash.Value then
+			if not state.buying and not state.selling then
+				local affordable = math.floor(CashValue.Value / ROKAKAKA_PRICE)
+				if affordable >= 1 then
+					local qty = math.min(affordable, 99)
+					local preCash = CashValue.Value
+					state.buying = true
+
+					local ok = pcall(function()
+						BuyRokakakaRemote:FireServer(tostring(qty))
+					end)
+
+					if ok then
+						local deadline = os.clock() + 0.5
+						while state.alive and Toggles.AutoBuyMaxCash.Value and os.clock() < deadline do
+							if CashValue.Value < preCash then
+								state.totalBought += qty
+								break
+							end
+							task.wait(0.02)
+						end
+					end
+
+					state.buying = false
+
+					local delay = Options.BuyBatchDelay.Value
+					if delay > 0 then
+						task.wait(delay)
+					end
+
+					if Toggles.AutoSellRokakaka.Value and countRokakakas() > 0 then
+						sellAllRokakakas()
+					end
+				else
+					task.wait(0.15)
+				end
+			else
+				task.wait(0.05)
+			end
+		else
+			task.wait(0.15)
+		end
+	end
+end)
+
+task.spawn(function()
+	while state.alive do
+		if Toggles.AutoSellRokakaka.Value and not state.selling and not state.buying then
+			if countRokakakas() > 0 then
+				sellAllRokakakas()
+			else
+				task.wait(0.1)
+			end
+		else
+			task.wait(0.15)
+		end
+	end
+end)
+
+task.spawn(function()
+	while state.alive do
+		if Toggles.AutoBoxPickup.Value then
+			local useTp = Options.BoxPickupMode.Value == "Teleport to Box"
+			local picked = pickupOneSweep(useTp)
+			task.wait(picked > 0 and 0.05 or 0.25)
+		else
+			task.wait(0.2)
+		end
+	end
+end)
+
+task.spawn(function()
+	while state.alive do
+		local didWork = false
+		if Toggles.AutoBPToToken.Value and BPValue and BPValue.Value >= 1 and not state.exchanging then
+			runRemoteExchange("B4T", BPValue, 1, true)
+			didWork = true
+		end
+		if Toggles.AutoTokenToCash.Value and TokenValue and TokenValue.Value >= 500 and not state.exchanging then
+			runRemoteExchange("T4C", TokenValue, 500, true)
+			didWork = true
+		end
+		task.wait(didWork and 0.05 or 0.2)
+	end
+end)
+
+task.spawn(function()
+	while state.alive do
+		pcall(function()
+			local lvl, _, _, isMax = getLevelInfo()
+			local targetMas = math.floor(Options.MaxMasteryTarget.Value)
+			local _, qty, cost = getBuyPlan()
+			local boostTag = hasBoostEnabled() and "Boost (3x99)" or "Normal (3x99+45)"
+			local canBuyNow = math.floor(CashValue.Value / ROKAKAKA_PRICE)
+			local bpVal = BPValue and BPValue.Value or 0
+			local tokVal = TokenValue and TokenValue.Value or 0
+
+			LevelLabel:SetText(string.format("Level: %d / 50%s", lvl, isMax and " [MAX]" or ""))
+			MasteryLabel:SetText(string.format("Mastery: %d / %d | BT: %d", MasteryValue.Value, targetMas, BreakthroughValue.Value))
+			BPTokenLabel:SetText(string.format("BP: %d | Tokens: %d", bpVal, tokVal))
+			CashLabel:SetText(string.format("Cash: $%d (Can buy: %d)", math.floor(CashValue.Value), canBuyNow))
+			RokakakaLabel:SetText(string.format("Rokakakas in Bag: %d", countRokakakas()))
+			SoldStatLabel:SetText(string.format("Bought: %d | Sold: %d", state.totalBought, state.totalSold))
+			BoostLabel:SetText(string.format("50-Lv: %s ($%d / %d)", boostTag, cost, qty))
+			BoxStatLabel:SetText(string.format("Boxes Picked: %d", state.totalBoxesPicked))
+		end)
+		task.wait(0.25)
+	end
+end)
+
+ThemeManager:SetLibrary(Library)
+SaveManager:SetLibrary(Library)
+SaveManager:IgnoreThemeSettings()
+SaveManager:SetIgnoreIndexes({ "MenuKeybind" })
+ThemeManager:SetFolder("SakuraStandObsidian")
+SaveManager:SetFolder("SakuraStandObsidian/SakuraStand")
+SaveManager:BuildConfigSection(Tabs.Settings)
+ThemeManager:ApplyToTab(Tabs.Settings)
+SaveManager:LoadAutoloadConfig()
+
+Library:OnUnload(cleanup)
